@@ -70,8 +70,9 @@ def judge_https(st):
 PROXY = re.compile(r"^https?://(?:127\.0\.0\.1|localhost):(\d+)/?$")
 
 
-def judge_serve(sv, port):
-    """`/` 처리기가 이 볼트 문으로 가나 — 다른 문(다른 볼트 서버)이 맡았으면 안 됨(그 설정은 건드리지 않는다)."""
+def judge_serve(sv, port, owner=None):
+    """`/` 처리기가 이 볼트 문으로 가나 — 다른 문(다른 볼트 서버)이 맡았으면 안 됨(그 설정은 건드리지 않는다).
+    owner = 그 문을 듣는 서버가 이 볼트 것인가(judge_owner · None = 못 잼·듣는 것 없음 = 문 번호만으로) — 볼트 둘이 같은 문 번호면 다른 볼트 서버로 가는 것을 ✓ 로 보지 않는다(11-29)."""
     if sv is None:
         return UNKNOWN, "tailscale serve status 를 못 읽음"
     others = []
@@ -81,6 +82,8 @@ def judge_serve(sv, port):
         prox = ((h.get("Handlers") or {}).get("/") or {}).get("Proxy") or ""
         m = PROXY.match(prox)
         if m and int(m.group(1)) == port:
+            if owner is False:
+                return NOT, "serve / → 문 %d 인데 그 문의 서버는 다른 볼트(또는 다른 프로그램) 것 — 이 볼트 config «port» 를 빈 문으로 바꾼다" % port
             return DONE, "serve / → 이 볼트 문"
         others.append(m.group(1) if m else "다른 곳")
     if others:
@@ -103,6 +106,38 @@ def task_info():
     return (a if isinstance(a, list) else [a]), bool(d.get("l"))
 
 
+SERVER_RX = re.compile(r"mobility[\\/]+scripts[\\/]+server\.py$", re.I)
+
+
+def listener(port):
+    """127.0.0.1:<문> 을 듣는 프로세스 → (명령 줄 낱말 목록, 작업 폴더) · ([], '') = 듣는 것 없음 · None = 못 잼(psutil 없음·권한)."""
+    try:
+        import psutil
+        for c in psutil.net_connections(kind="tcp"):
+            if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.pid:
+                pr = psutil.Process(c.pid)
+                return pr.cmdline(), pr.cwd()
+        return [], ""
+    except Exception:  # noqa: BLE001 — 못 재면 문 번호 판정만(옛 꼴)
+        return None
+
+
+def judge_owner(lst, vault):
+    """순수 판정 — 그 문의 서버가 이 볼트 server.py 인가: True · False(다른 볼트 server.py·다른 프로그램) · None(못 잼·듣는 것 없음).
+    명령 줄의 server.py 가 상대 경로면 작업 폴더 기준으로 편다(pyw -3 .claude/.../server.py 꼴)."""
+    if not lst or not lst[0]:
+        return None
+    args, cwd = lst
+    want = os.path.normcase(os.path.normpath(os.path.join(conf.vault_of(vault), ".claude", "skills", "mobility", "scripts", "server.py")))
+    for a in args:
+        a = str(a).strip('"')
+        if SERVER_RX.search(a):
+            full = a if os.path.isabs(a) else os.path.join(cwd or "", a)
+            if os.path.normcase(os.path.normpath(full)) == want:
+                return True
+    return False
+
+
 def judge_task(actions, vault, logon=None):
     """logon = 켜진 로그온 트리거가 있나(None = 안 잼). 없으면 재부팅 뒤 로그인해도 15분 반복이 돌 때까지 서버가 없다(11-27 · 등록 대본보다 옛 예약)."""
     if actions is None:
@@ -118,15 +153,19 @@ def judge_task(actions, vault, logon=None):
     return NOT, "예약 «%s»이 다른 볼트를 가리킴 — 이 볼트로 바꾸려면 등록 대본(-Task)" % TASK
 
 
-def judge_alive(port, timeout=5, tries=2):
-    """문이 닫힘 = 안 됨 · 문은 열렸는데 늦음(PC 가 바쁨) = 모름 — 한 번 더 묻고 판정한다."""
+def judge_alive(port, timeout=5, tries=2, owner=None):
+    """문이 닫힘 = 안 됨 · 문은 열렸는데 늦음(PC 가 바쁨) = 모름 — 한 번 더 묻고 판정한다.
+    owner = 그 문을 듣는 서버가 이 볼트 것인가(judge_owner) — False 면 답해도 안 됨(다른 볼트 서버 · 11-29)."""
     why = None
+    other = (NOT, "127.0.0.1:%d 가 답하지만 다른 볼트(또는 다른 프로그램) 서버 — 이 볼트 config «port» 를 빈 문으로 바꾼다" % port)
     for _ in range(tries):
         try:
             urllib.request.urlopen("http://127.0.0.1:%d/v1/ping" % port, timeout=timeout)
-            return DONE, "서버 답함(200)"
+            return other if owner is False else (DONE, "서버 답함(200)")
         except urllib.error.HTTPError as e:
-            return (DONE, "서버 답함(열쇠 없음 401)") if e.code == 401 else (NOT, "서버가 %d 로 답함" % e.code)
+            if e.code == 401:
+                return other if owner is False else (DONE, "서버 답함(열쇠 없음 401)")
+            return NOT, "서버가 %d 로 답함" % e.code
         except (TimeoutError, socket.timeout):
             why = (UNKNOWN, "127.0.0.1:%d 가 %g초 안에 답하지 않음(바쁨?)" % (port, timeout))
         except urllib.error.URLError as e:
@@ -165,12 +204,14 @@ def measure(item, vault=None):
     if item == "serve":
         if not ts_exe():
             return NOT, "Tailscale 이 없음(먼저 설치)"
-        return judge_serve(ts_json("serve", "status"), conf.port(vault))
+        port = conf.port(vault)
+        return judge_serve(ts_json("serve", "status"), port, judge_owner(listener(port), vault))
     if item == "task":
         actions, logon = task_info()
         return judge_task(actions, vault, logon)
     if item == "alive":
-        return judge_alive(conf.port(vault))
+        port = conf.port(vault)
+        return judge_alive(port, owner=judge_owner(listener(port), vault))
     if item == "power":
         return judge_power(power_text())
     return UNKNOWN, "모르는 항목 %s" % item

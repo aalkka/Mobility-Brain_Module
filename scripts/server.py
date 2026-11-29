@@ -34,6 +34,7 @@
   POST /v1/upload?name=&sha256=&size=&offset=  (본문 = 파일 바이트)   # 폰·탭 안드로이드 공유로 받은 파일 → 받은함 새 파일(종류 안 가림 · 같은 이름이면 «이름 (2)» · 덮지 않음 · 받은 바이트 그대로 · 장부) → {path, sha256}
                                         #   흘려 받음(메모리 고정 · 크기 상한 없음 · PC 에 2GB 는 남김 → 507) · 끊기면 받은 앞부분을 남기고 offset 부터 이어 받는다 · 다 안 왔으면 {have}
   POST /v1/pdf?name=<이름>.pdf&to=0_작업/<영역>/<주제>/…   # 본문 = 폰이 그린 HTML → PC 헤드리스 브라우저 인쇄(pdfprint) → 그 자리(덮음) → {path} · 폰 «PDF 로 볼트에 저장»·«PDF 로 공유»
+  POST /v1/metafile?ext=emf|wmf|wdp                  # 본문 = 그림 바이트 → PNG 바이트(metafile · PC 윈도 GDI+ · PC brain-source 와 같은 캐시) · 폰 보기 pptx·docx 그림
   POST /v1/upload?…&to=0_작업/<영역>/<주제>/…/  # 폰 «PDF 로 볼트에 저장»·«PDF 로 내보내기»(옛 0_작업/필기/ 도) — 그 폴더의 같은 이름은 옛 판을 휴지통 거쳐 덮음(데스크톱과 같게) · to=2_지식/필기/_첨부/… = 필기에 넣는 사진·PDF(덮지 않음)
   GET  /v1/upload?sha256=&size=&name=   # 이어 보낼 자리 {have} · 다 받아 둔 것이면 {path, same} · 받을 자리가 없으면 507
   POST /v1/notechat {note?, chip?, text?, resume?, kind?, view?} → {job} · {note, chips:true} → {kind, why, chips}   # 탭 곁창(볼트 클로드 · 노트 특화 · notechat_route.py)
@@ -133,6 +134,7 @@ try:
 except ImportError:                 # 작업 모드 대본이 안 실린 판 — 길은 남기고 «묻기»로만 답한다
     tabwork = None
 import pdfprint  # noqa: E402 — 폰 «PDF 로 볼트에 저장»·«PDF 로 공유»: 폰이 그린 HTML → 이 PC 헤드리스 브라우저 인쇄(11-23)
+import metafile  # noqa: E402 — 폰 보기가 못 그리는 그림(EMF·WMF·WDP) → 이 PC 가 PNG 로(11-29)
 try:
     import vaultwatch  # noqa: E402 — 볼트 바뀜 버스(11-23 · PC 쪽 바뀜을 폰이 몇 초 안에)
 except ImportError:     # 대본을 골라 복사하는 옛 시험·배포 — 버스 없이 뜬다(폰은 옛 길 = 5분 목록)
@@ -2778,6 +2780,21 @@ def make_pdf(q, raw):
     return upload_replace(name, part, fileops.sha256(part), size, q.get('to'), out)
 
 
+def metafile_png(q, raw):
+    """POST /v1/metafile?ext=emf|wmf|wdp · 본문 = 그림 바이트 → PNG 바이트. 폰·탭 보기는 이 형식을 못 그린다 —
+    PC 가 먼저 연 그림은 PC brain-source 캐시 PNG 를 그대로, 없으면 같은 변환(metafile.py · 숨은 PowerShell)으로 만들어 둔다."""
+    try:
+        png, hit = metafile.to_png(raw, q.get('ext'))
+    except ValueError as e:
+        raise Bad(400, str(e))
+    except subprocess.TimeoutExpired:
+        raise Bad(504, '그림 바꾸기 시간 넘음')
+    except (RuntimeError, OSError) as e:
+        raise Bad(500, str(e))
+    log(f'그림 {q.get("ext")} {len(raw)}B → PNG {len(png)}B{" · 캐시" if hit else ""}')
+    return png
+
+
 def new_note(b):
     rel, a = md_for_write(b.get('path'))
     text = b.get('text')
@@ -4878,6 +4895,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.upload_body({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()})
         if path == '/v1/pdf':                       # 본문 = HTML(JSON 아님) — 폰 «PDF 로 볼트에 저장»·«PDF 로 공유»
             return self.reply(200, make_pdf({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}, self.read_body(PDF_MAX)))
+        if path == '/v1/metafile':                  # 본문 = 그림 바이트(JSON 아님) → PNG 바이트 — 폰 보기 EMF·WMF·WDP(11-29)
+            png = metafile_png({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}, self.read_body(metafile.MAX))
+            return self.reply(200, body=png, ct='image/png')
         raw =self.read_body(DIAG_BODY if path == '/v1/diag' else MAX_BODY)
         try:
             b = json.loads(raw.decode('utf-8') or '{}')

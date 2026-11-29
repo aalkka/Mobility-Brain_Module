@@ -81,6 +81,16 @@ def main():
     srv = http.server.HTTPServer(("127.0.0.1", port), H401)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     split("서버 답함", P.judge_alive(port), P.judge_alive(free_port()))
+    # 볼트 둘이 같은 문 번호(11-29) — 그 문의 서버가 다른 볼트 server.py 면 serve·답함 모두 안 됨 · 못 잼(None)은 옛 꼴(문 번호만)
+    srvp = lambda v: os.path.join(v, ".claude", "skills", "mobility", "scripts", "server.py")  # noqa: E731
+    ok("주인 = 이 볼트 server.py(절대 경로) · 상대 경로는 작업 폴더로 폄", P.judge_owner((["pyw.exe", "-3", srvp(mine)], other), mine) is True
+       and P.judge_owner((["pyw.exe", "-3", ".claude/skills/mobility/scripts/server.py"], mine), mine) is True)
+    ok("주인 = 다른 볼트 server.py · 다른 프로그램 = 아님 · 듣는 것 없음·못 잼 = 모름", P.judge_owner((["pyw.exe", srvp(other)], other), mine) is False
+       and P.judge_owner((["node.exe", "x.js"], tmp), mine) is False and P.judge_owner(([], ""), mine) is None and P.judge_owner(None, mine) is None)
+    ok("serve 같은 문 · 주인 다른 볼트 = 안 됨(까닭에 config «port»)", P.judge_serve(sv(8377), 8377, False)[0] == 1 and "port" in P.judge_serve(sv(8377), 8377, False)[1]
+       and P.judge_serve(sv(8377), 8377, True)[0] == 0 and P.judge_serve(sv(8377), 8377, None)[0] == 0)
+    ok("답함 · 주인 다른 볼트 = 안 됨 · 이 볼트 = 됨", P.judge_alive(port, owner=False)[0] == 1 and P.judge_alive(port, owner=True)[0] == 0, P.judge_alive(port, owner=False)[1])
+    ok("이 시험 서버를 듣는 것 = 이 시험(python) · 이 볼트 server.py 아님", P.judge_owner(P.listener(port), mine) in (False, None), str(P.listener(port)))
     srv.shutdown()
     slow = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), HSlow)
     threading.Thread(target=slow.serve_forever, daemon=True).start()

@@ -62,7 +62,8 @@ if ($Task) {
     } else {
         $pyw = (Get-Command pyw -ErrorAction SilentlyContinue).Source
         if (-not $pyw) { Write-Output '⚠ pyw(파이썬 런처)를 못 찾음 — 중단'; exit 1 }
-        $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+        # -Priority 5 = 보통(예약 기본 7 = BelowNormal 이라 보통 무거운 일 — 재색인 등 — 에 밀려 폰 핑 10~115초 · 홈 190초 · «잠듦»으로 보였다 · 11-29 잼)
+        $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5
         $a = New-ScheduledTaskAction -Execute $pyw -Argument "-3 `"$server`"" -WorkingDirectory $vault
         $t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(5) -RepetitionInterval (New-TimeSpan -Minutes 15)
         # 로그온 때(ARSO 든 손 로그인이든) 바로 사용자 세션 서버 — 로그인 전 서버(세션 0 · S4U)가 있으면 server.py 가 시작할 때 넘겨받음(server_swap.take_over · 이 사용자 한정 로그온 트리거는 관리자 불필요 · 11-13 잼)
