@@ -11,6 +11,10 @@
   py -3 .claude/skills/mobility/scripts/server_swap.py swap      예약 «외부뇌 서버»를 바로 돌림 → 뜬 서버가 시작할 때 세션 0 서버를 넘겨받음(take_over)
 넘겨받기 길은 둘이다(재시작 기록 유무와 무관): ① server.py 가 시작할 때 take_over() — 사용자 세션이면 세션 0 서버를 끄고 문을 엶
 ② 예약 «외부뇌 서버»의 로그온 트리거(server-setup.ps1 -Task) — ARSO 든 손 로그인이든 로그온하면 사용자 세션 서버가 뜸(15분 반복도 그물).
+  py -3 .claude/skills/mobility/scripts/server_swap.py restart   새 코드로 다시 띄움(모듈 업데이트 뒤 · dist-sync after_update) — 예약 «외부뇌 서버» 끝냄(/end)
+                                                                 → 남은 이 볼트 서버를 끝내고 기다림 → 예약 다시 돌림(/run) → 60초 안 새 pid 가 사용자 세션에서 뜨나 잼
+                                                                 (예약은 MultipleInstances IgnoreNew 라 돌던 서버가 있으면 /run 만으론 안 바뀜 · swap 은 돌던 사용자 서버를 안 건드림)
+                                                                 종료 0 = 새로 뜸 · 1 = 안 뜸(«PC 다시 시작하면 뜸» 안내) · 2 = 예약 없음
   py -3 .claude/skills/mobility/scripts/server_swap.py task-xml  S4U 예약 «외부뇌 서버(로그인 전)» XML 을 보임(등록은 관리자 PowerShell 에서 한 번 · 사용자)
 """
 import ctypes
@@ -104,6 +108,45 @@ def swap():
     return 1
 
 
+def restart(wait=60):
+    """돌던 서버를 끝내고 예약으로 새로 띄움 — 새 pid 가 사용자 세션에서 뜨면 0"""
+    import psutil
+    q = subprocess.run(["schtasks", "/query", "/tn", TASK], capture_output=True, timeout=30, creationflags=NOWIN)
+    if q.returncode != 0:
+        print("예약 «%s» 없음 — 모바일 연결 설정(mobility:setup)부터" % TASK)
+        return 2
+    old = {pid for pid, _s in servers()}
+    subprocess.run(["schtasks", "/end", "/tn", TASK], capture_output=True, timeout=30, creationflags=NOWIN)
+    procs = []
+    for pid in old:
+        try:
+            pr = psutil.Process(pid)
+            if pr.is_running():
+                pr.terminate()
+                procs.append(pr)
+        except Exception:  # noqa: BLE001
+            pass
+    if procs:
+        _gone, alive = psutil.wait_procs(procs, timeout=15)
+        for pr in alive:
+            try:
+                pr.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    subprocess.run(["schtasks", "/run", "/tn", TASK], capture_output=True, timeout=30, creationflags=NOWIN)
+    me = session_of(os.getpid())
+    end = time.time() + wait
+    while time.time() < end:
+        rows = servers()
+        new = [pid for pid, s in rows if pid not in old and s == me and s != 0]
+        if new:
+            print("다시 띄움 · 옛 %d개 끝냄 · 새 pid %s" % (len(old), new[0]))
+            return 0
+        time.sleep(2)
+    print("새 서버가 %d초 안에 안 뜸 — PC 를 다시 시작하면 로그온 예약이 띄운다" % wait)
+    return 1
+
+
 def task_xml():
     py = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "pyw.exe")
     me = os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")
@@ -128,4 +171,4 @@ if __name__ == "__main__":
         bad += [v for v in V if victims(v[0], v[1]) != v[2]]
         print("selftest %d/%d" % (len(T) + len(V) - len(bad), len(T) + len(V)))
         sys.exit(1 if bad else 0)
-    sys.exit({"check": check, "swap": swap, "task-xml": lambda: print(task_xml()) or 0}[a[0]]())
+    sys.exit({"check": check, "swap": swap, "restart": restart, "task-xml": lambda: print(task_xml()) or 0}[a[0]]())

@@ -38,6 +38,11 @@
     "3_시스템/views.json": []
   },
   "contributes": {
+    "after_update": [
+      {"name": "폰 출시물 깔기", "run": ["{py}", ".claude/skills/mobility/scripts/release.py", "install"]},
+      {"name": "서버를 새 코드로 다시 띄우기", "run": ["{py}", ".claude/skills/mobility/scripts/server_swap.py", "restart"]},
+      {"name": "폰·탭 옵시디언 다시 켜기", "사람": "폰·탭의 옵시디언을 완전히 닫았다 켜기를 두 번(첫 켬 = 새 판 받기 · 둘째 켬 = 새 판으로 켜짐)"}
+    ],
     "phone": {"app": ["alarm", "widget", "inbox", "share", "ready-alert"]},
     "manual": [{"file": ".claude/skills/mobility/manual/설명서-mobility.md", "name": "모바일 연결", "gist": "폰에서 볼트·캘린더·알림 · 처음 설정(조리법) · 바깥 설정 · 서버 등록 · 끄면"}],
     "actions": [
