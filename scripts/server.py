@@ -2497,11 +2497,24 @@ def ink_path(p):
     return clean(p, WRITE_ROOTS)
 
 
+def ink_where(p):
+    """403 기록 줄에 남길 자리 꼴 — 이름은 빼고 층과 꼴만(개인 값 안 남김)."""
+    s = (p or '').replace('\\', '/').strip('/')
+    top = s.split('/', 1)[0] if '/' in s else '(볼트 뿌리)'
+    kind = '짝(필기)' if s.endswith(INK_PAIR_TAG) else os.path.splitext(s)[1].lower() or '확장자 없음'
+    return '층 %s · 깊이 %d · %s' % (top, s.count('/'), kind)
+
+
 def ink(b):
     """필기 노트 덧붙이기(필기 설계 §7) — 폰이 아직 안 보낸 줄만 온다. 이미 있는 이름은 건너뛴다(두 기기 합치기 · 같은 줄 두 번 와도 한 벌).
     바탕 PDF 원본은 읽지도 쓰지도 않는다. 없는 파일은 머리 줄부터 새로 만든다(장부 = 폰에서 새 필기).
     원본 위 필기의 짝(1_수집 안 «<이름> (필기).note» · 필기 13차)도 여기로 — ink_path."""
-    rel, a = ink_path(b.get('path'))
+    try:
+        rel, a = ink_path(b.get('path'))
+    except Bad as e:
+        if e.code == 403:   # 11-30: 기록에 경로가 없어 어느 필기인지 몰랐다 → 층·꼴을 붙인다
+            raise Bad(403, '%s · %s' % (e.msg, ink_where(b.get('path'))), **e.extra)
+        raise
     if not rel.lower().endswith('.note'):
         raise Bad(400, '.note 만')
     lines = b.get('lines')

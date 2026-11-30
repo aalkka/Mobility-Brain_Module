@@ -26,7 +26,7 @@ except ImportError:                 # 작업 모드 대본이 안 실린 판 = �
 
 KINDS = ("풀이", "강의 필기", "그림", "실험 기록", "메모")
 MAX_RUN = 2                 # 동시에 도는 대화(엔진) 수 — 탭 하나 + 여유
-KEEP = 15 * 60              # 끝난 일 기록을 이만큼 들고 있음(탭이 늦게 물어도)
+KEEP = 60 * 60              # 끝난 일 기록을 이만큼 들고 있음(탭이 늦게 물어도 · 11-30 «PC 안 닿음» 뒤 폰이 같은 답을 이어 받게 15 → 60분)
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _LOCK = threading.Lock()
 JOBS = {}

@@ -30,7 +30,7 @@ def src(f):
 
 
 HAS_TW = os.path.isfile(os.path.join(MOD, 'tabwork.py'))     # 작업 모드 대본이 안 실린 판에서는 그 칸을 «묻기»로만 잰다
-MOD_FILES = ('server.py', 'alarms.py', 'core_api.py', 'pair.py', 'ready.py', 'qr.py', 'conf.py', 'notechat_route.py') + (('tabwork.py',) if HAS_TW else ()) + ('vaultwatch.py', 'pdfprint.py')     # 11-17 짝짓기·준비 목록·감싸개
+MOD_FILES = ('server.py', 'alarms.py', 'core_api.py', 'pair.py', 'ready.py', 'qr.py', 'conf.py', 'notechat_route.py') + (('tabwork.py',) if HAS_TW else ()) + ('vaultwatch.py', 'pdfprint.py', 'metafile.py')     # 11-17 짝짓기·준비 목록·감싸개
 fails = []
 
 
