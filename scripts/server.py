@@ -94,6 +94,7 @@
   (5분 순찰 = 망 끊김 뒤 RC 다시 켜기 · 11-27 — 서버 몫 RC 가 망이 10분 넘게 끊겨 스스로 내려갔으면(rc.log «giving up») 망이 돌아온 순찰에 다시 띄움 · 하루 RC_NET_DAY 번)
 """
 import _socket
+import base64
 import datetime
 import difflib
 import hashlib
@@ -125,6 +126,7 @@ import fileops  # noqa: E402 — 볼트에 쓰는 것은 장부에(by = phone)
 import roles  # noqa: E402
 import schedule  # noqa: E402 — 일정 줄 문법은 한 곳
 import alarms  # noqa: E402 — 무엇을 언제 울릴지는 알림 모듈이 정한다
+import glance  # noqa: E402 — 홈 위젯 둘이 읽는 것(일정·마감 갈래 · 언제까지 읽었나)
 import core_api  # noqa: E402 — 계약 밖 코어(찾기·주제·기록 보존·RC 상태)는 이 감싸개 한 곳(계획서 §6.1)
 import pair as pairing  # noqa: E402 — 짝짓기·붙은 기기·열쇠 바꾸기(M2)
 import ready  # noqa: E402 — 폰 «준비 목록» 보고(M7)
@@ -134,6 +136,8 @@ try:
 except ImportError:                 # 작업 모드 대본이 안 실린 판 — 길은 남기고 «묻기»로만 답한다
     tabwork = None
 import pdfprint  # noqa: E402 — 폰 «PDF 로 볼트에 저장»·«PDF 로 공유»: 폰이 그린 HTML → 이 PC 헤드리스 브라우저 인쇄(11-23)
+import inklive  # noqa: E402 — 필기 실시간: 쓰는 기기의 펜 점 → 이 PC 옵시디언 화면(12-24)
+import inkcoach  # noqa: E402 — 필기 실시간 피드백: 다 쓴 줄마다 틀린 곳(켠 동안만 · 12-24)
 import metafile  # noqa: E402 — 폰 보기가 못 그리는 그림(EMF·WMF·WDP) → 이 PC 가 PNG 로(11-29)
 try:
     import vaultwatch  # noqa: E402 — 볼트 바뀜 버스(11-23 · PC 쪽 바뀜을 폰이 몇 초 안에)
@@ -1049,7 +1053,7 @@ def login_tick(st=None, send=None):
     text = f"PC 의 Claude 앱 로그인이 풀렸어요({st['since'][5:16]}) — Code 탭 세션·원격 제어가 멈춰 있어요. PC 에서 앱을 열고 다시 로그인하세요."
     if send is None:
         def send(t, x, target):
-            r = subprocess.run([sys.executable, os.path.join(MOD, 'alert.py'), 'now', t, '--text', x, '--system', 'claude-login', '--target', target],
+            r = subprocess.run([sys.executable, os.path.join(MOD, 'alert.py'), 'now', t, '--text', x, '--system', 'claude-login', '--target', target, '--topic', 'claude-login'],
                                capture_output=True, timeout=60, creationflags=0x08000000 if os.name == 'nt' else 0)
             return r.returncode == 0
     ok = bool(send(title, text, st['since']))
@@ -1523,6 +1527,7 @@ def settings_post(b):
 def alarm_act(b):
     """폰 알림 단추(사용자 11-13) — 알림 id(<열쇠>@<마감 날짜>@<종류>) 또는 항목의 key·date 칸으로 그 마감을 찾는다. 못 닿는 동안 폰이 모은 것도 한 번에 온다.
     act = done(완료): 열린 일정 줄을 [x] · skip(넘김): 줄은 그대로, 그 회차만 앞으로 안 울림(alarms.skip · 폰도 스스로 다시 안 건다).
+    act away(판 54~) = 밀어서 치움 — 그 울림만 끝(줄·다음 울림은 그대로) → noted.
     got = done · skipped · gone(이미 닫혔거나 없음) · bad(꼴이 아님) — 넷 다 폰은 그만 보낸다. 생성 파일 줄도 블록 id 로 체크가 이어진다.
     두 기기(11-16 · 앱 판 25~): ring = 그 울림 id(없으면 id) · ring_at = 울린 때 · act 에 again(다시 · snooze = 새 울림 항목)과 사건 울림의 넘김(줄 없음 → noted)도.
     다른 기기가 그 울림을 먼저 판정했으면 하지 않고 got = already(+ by · act · text «이미 판정됨 · 기기 · 결과» · 그것이 다시였으면 그 새 울림) —
@@ -1539,8 +1544,11 @@ def alarm_act(b):
         line_ok = bool(key) and bool(re.fullmatch(r'\d{4}-\d{2}-\d{2}', date))
         ring_at = it.get('ring_at') if isinstance(it.get('ring_at'), int) else None
         ans = {}
-        if act not in ('done', 'skip', 'again', 'pick', 'open') or not aid or (act == 'done' and not line_ok):
+        if act not in ('done', 'skip', 'again', 'pick', 'open', 'away') or not aid or (act == 'done' and not line_ok):
             got, where = 'bad', None
+        elif act == 'away':                             # 밀어서 치움(앱 판 54~) — 그 울림만 끝(다른 기기 카드도 빠짐) · 줄은 열린 채 · 다음 울림은 옴
+            alarms.ring_claim(ring, act, by)
+            got, where = 'noted', None
         else:
             first, rec = alarms.ring_claim(ring, act, by, f'{key}@{date}' if line_ok else None, ring_at, it.get('snooze') if act == 'again' else None)
             act = rec['act'] if first and rec.get('act') in ('done', 'skip', 'again') else act     # 같은 기기의 되풀이 = 처음 한 것을 다시(답을 못 받은 것)
@@ -2449,6 +2457,45 @@ def watch(b):
 
 
 INK_MAX = 8 * 2**20                                # 한 번에 받는 필기 줄 글 상한
+INK_TAIL_MAX = 4096                                # 답에 싣는 «자리 앞 마지막 줄» 상한 — 폰이 다음에 끝부분만 받을 때 «그 사이 통째로 다시 쓰였나»를 대어 본다(줄 이름이 든 한 줄 전체 · 끝 몇 바이트만으론 점 자료 끝이 같은 줄을 못 가름 · S38)
+INK_SEEN_MAX = 32                                  # 이름 집합을 기억해 두는 필기 수(가장 오래 안 쓴 것부터 버림)
+INK_SEEN = {}                                      # 절대 경로 → [크기, 수정 시각 ns, 이름 집합, 줄 수, 머리 id] · WRITE 안에서만 만짐
+
+
+def ink_seen(a):
+    """PC 필기의 이름 집합 — (크기, 수정 시각)이 기억한 것과 같으면 다시 읽지 않는다(필기 새 기저 S1 · 요청마다 노트를 통째로 읽던 일).
+    다르면(PC 에서 고침 · 줄이기 · 처음) 한 번 통째로 읽어 기억한다. 서버가 덧붙인 뒤에는 ink() 가 새 크기·시각으로 고쳐 둔다."""
+    st = os.stat(a)
+    c = INK_SEEN.pop(a, None)
+    if not (c and c[0] == st.st_size and c[1] == st.st_mtime_ns):
+        have, n, pid = set(), 0, None
+        with open(a, encoding='utf-8', errors='replace') as f:
+            for ln in f:
+                if ln.strip():
+                    n += 1
+                    k = ink_key(ln)
+                    if k:
+                        have.add(k)
+                    if k == 'note' and pid is None:
+                        pid = ink_id(ln)
+        c = [st.st_size, st.st_mtime_ns, have, n, pid]
+    INK_SEEN[a] = c                                 # 맨 뒤로(최근에 씀)
+    while len(INK_SEEN) > INK_SEEN_MAX:
+        INK_SEEN.pop(next(iter(INK_SEEN)))
+    return c
+
+
+def ink_tail(a, size):
+    """자리 size 앞 마지막 줄(줄바꿈까지 · 최대 INK_TAIL_MAX 바이트 · base64) — 폰이 «여기까지 받아 맞춤» 자리의 표로 쓴다.
+    폰 brain-server inkbatch.ts inkTailAt 과 같은 규칙."""
+    if size <= 0:
+        return ''
+    with open(a, 'rb') as f:
+        start = max(0, size - INK_TAIL_MAX)
+        f.seek(start)
+        b = f.read(size - start)
+    q = b.rfind(b'\n', 0, len(b) - 1)
+    return base64.b64encode(b[q + 1:] if q >= 0 else b).decode('ascii')
 
 
 def ink_id(line):
@@ -2527,36 +2574,43 @@ def ink(b):
     if nid is None:
         nid = next((ink_id(x) for x in lines if ink_key(x) == 'note'), None)
     with WRITE:
-        have, n, pid = set(), 0, None
+        have, n, pid, base = set(), 0, None, 0
         exists = os.path.isfile(a)
         if exists:
-            with open(a, encoding='utf-8', errors='replace') as f:
-                for ln in f:
-                    if ln.strip():
-                        n += 1
-                        k = ink_key(ln)
-                        if k:
-                            have.add(k)
-                        if k == 'note' and pid is None:
-                            pid = ink_id(ln)
+            seen = ink_seen(a)                      # 이름 집합은 기억한 것 — 쉼 한 번의 일이 새 줄 수만큼(S1)
+            base, have, n, pid = seen[0], seen[2], seen[3], seen[4]
             if nid is not None and pid is not None and nid != pid:
                 # 같은 자리에 다른 필기(지운 자리에 새로 만들었는데 PC 에 다른 필기가 남음 등) — 섞으면 되돌리기 어렵다 → 덧붙이지 않음 · 탭이 새 이름으로 다시(11-16 보스 결정)
                 raise Bad(409, '같은 자리에 다른 필기', need='rename')
-        add = []
+            btail = ink_tail(a, base)               # 덧붙이기 앞 끝 64바이트 — 크기만 같은 통째 다시 쓰기(줄이기 뒤 덧붙임)를 폰이 가른다
+        add, keys = [], set()
         for ln in lines:
             k = ink_key(ln)
-            if not k or k in have:
+            if not k or k in have or k in keys:
                 continue
-            have.add(k)
+            keys.add(k)
             add.append(ln)
         if not exists:
             if not add or ink_key(add[0]) != 'note':
                 raise Bad(400, '새 필기는 머리 줄부터', need='all')   # 탭: 이 필기의 «보낸 줄» 기록을 비우고 머리 줄부터 다 다시(11-16 · 같은 자리에 새로 만든 필기가 머리 줄을 빼고 와 33번 막힘)
             write_md(rel, '\n'.join(add) + '\n', '폰에서 새 필기', False)
         elif add:
-            with open(a, 'a', encoding='utf-8', newline='') as f:
-                f.write('\n'.join(add) + '\n')
-        return {'ok': True, 'etag': etag_of(a), 'lines': n + len(add), 'took': len(add)}
+            data = ('\n'.join(add) + '\n').encode('utf-8')
+            with open(a, 'ab') as f:
+                f.write(data)
+            st = os.stat(a)
+            if st.st_size == base + len(data):
+                have |= keys                        # 쓰기가 끝난 뒤에만 기억에 더한다(쓰다 실패하면 다음 요청이 통째로 다시 읽음)
+                seen[0], seen[1], seen[3] = st.st_size, st.st_mtime_ns, n + len(add)
+            else:
+                INK_SEEN.pop(a, None)               # 그 사이 PC 옵시디언 등이 같이 씀 — 기억을 버리고(다음에 통째로) 자리도 모른다고 답함
+                base = None
+        size = os.path.getsize(a)
+        out = {'ok': True, 'etag': etag_of(a), 'lines': n + len(add), 'took': len(add), 'size': size, 'tail': ink_tail(a, size)}
+        if base is not None:
+            out['base'] = base                      # S1: 덧붙이기 앞 크기·끝 바이트 — 폰이 아는 «PC 판에서 여기까지 맞춤» 자리·표와 같으면 그 사이 다른 기기 줄이 없다
+            out['btail'] = btail if exists else ''
+        return out
 
 
 def bin_for_write(path):
@@ -4503,7 +4557,22 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.handle_one(self.open_page, open_=True)
         if urllib.parse.urlparse(self.path).path == '/open/front':
             return self.handle_one(self.open_front, open_=True)
+        if urllib.parse.urlparse(self.path).path == '/v1/ink/live':
+            return self.handle_one(self.ink_live, open_=True)      # 열쇠는 inklive.role_of 가 봄(브라우저 웹소켓은 머리를 못 붙임)
         self.handle_one(self.get)
+
+    def ink_live(self):
+        """GET /v1/ink/live(웹소켓) — 필기 실시간 중계 inklive.py · 끊길 때까지 이 스레드가 붙잡음."""
+        try:
+            role = inklive.role_of(self.headers, self.client_address[0], lambda k: secrets.compare_digest(k.encode('utf-8'), cur_token().encode('utf-8')))
+        except inklive.Refused as e:
+            self.close_connection = True
+            raise Bad(e.code, e.msg) from None
+        self.sent = 101
+        if not inklive.coach:
+            inklive.coach = inkcoach.Coach(VAULT, inklive.say, lambda o: inklive.say(o, ('pen',)), clean, log)
+        log(f"필기 실시간 붙음 {'쓰는 쪽' if role == 'pen' else 'PC 화면'}")
+        inklive.run(self, role)
 
     def open_page(self):
         """GET /open?file=<볼트 경로>[&to=pc|phone] — Claude 앱 대화에 단 볼트 링크(https)를 누른 기기의 옵시디언으로 넘기는 쪽(11-20).
@@ -4668,7 +4737,12 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == '/v1/upload':
             return self.reply(200, upload_status(q))
         if u.path == '/v1/schedule':
-            return self.reply(200, {'items': schedule_rows(min(int(q.get('days') or 60), 400))})
+            rows = schedule_rows(min(int(q.get('days') or 60), 400))
+            try:
+                return self.reply(200, glance.pack(rows))
+            except Exception as e:  # noqa: BLE001 — 위젯에 얹는 칸 때문에 일정까지 못 읽으면 안 된다(캘린더도 이 목록을 읽음)
+                log(f'glance 실패 — 일정만 보냄: {type(e).__name__}: {e}')
+                return self.reply(200, {'items': rows})
         if u.path == '/v1/settings':
             return self.reply(200, settings_view())
         if u.path == '/v1/alarms':

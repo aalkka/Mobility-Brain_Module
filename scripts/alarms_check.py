@@ -322,20 +322,28 @@ class RightAway(unittest.TestCase):
         pull(st, '- [ ] 2026-12-17 (목) 수업', '- [ ] 2026-12-24 (목) 수업')
         self.assertEqual(self.events(pull(st, '- [ ] 2026-12-24 (목) 수업', now=later(hours=1))), [])
 
-    def test_blocked_rings_once_per_queue_line(self):
+    def test_blocked_rings_once_after_a_day(self):
+        # 위젯 머리의 수가 바로 말한다 — 알림은 하루 넘게 그대로인 줄만, 한 번
         st = {}
         pull(st)
-        q = [('2026-11-05 11:50', '로그인 끊김 — 다시 로그인')]
-        got = pull(st, queue=q, now=later(hours=1))
-        self.assertEqual((got[0]['title'], at(got[0])), ('수집 막힘', '11-05 13:00'))
-        self.assertEqual(self.events(pull(st, queue=q, now=later(hours=2))), self.events(got))
+        q = [('2026-11-05 11:50:07', '로그인 끊김 — 다시 로그인')]
+        self.assertEqual(self.events(pull(st, queue=q, now=later(hours=1))), [])
+        got = self.events(pull(st, queue=q, now=later(hours=25)))
+        self.assertEqual([(a['title'], at(a)) for a in got], [('수집 막힘', '11-06 13:00')])
+        self.assertEqual(self.events(pull(st, queue=q, now=later(hours=26))), got)
+
+    def test_blocked_that_clears_within_a_day_never_rings(self):
+        st = {}
+        pull(st)
+        pull(st, queue=[('2026-11-05 11:50', '받기 실패')], now=later(hours=1))
+        self.assertEqual(self.events(pull(st, queue=[], now=later(hours=25))), [])
 
     def test_same_blocked_reason_from_two_sources_rings_once(self):
         # 리허설(11-06): 구독 아님·사용량 경고는 출처마다 같은 말을 대기열에 적는다 — 폰에 같은 알림이 줄줄이 뜨면 안 된다
         st = {}
         pull(st)
         q = [('2026-11-05 11:50', '자동 추출 안 함 — 멈춤: 구독 아님'), ('2026-11-05 11:50', '자동 추출 안 함 — 멈춤: 구독 아님'), ('2026-11-05 11:51', '목록 1쪽 받기 실패')]
-        got = [a['text'] for a in self.events(pull(st, queue=q, now=later(hours=1)))]
+        got = [a['text'] for a in self.events(pull(st, queue=q, now=later(hours=25)))]
         self.assertEqual(sorted(got), ['목록 1쪽 받기 실패', '자동 추출 안 함 — 멈춤: 구독 아님'])
 
     def test_quiet_hours_wait_for_the_morning(self):
@@ -401,8 +409,16 @@ class RightAway(unittest.TestCase):
     def test_blocked_opens_the_phone_home(self):
         st = {}
         pull(st)
-        got = self.events(pull(st, queue=[('2026-11-05 13:00:00', '로그인 끊김')], now=later(hours=1)))
+        got = self.events(pull(st, queue=[('2026-11-04 12:00:00', '로그인 끊김')], now=later(hours=1)))
         self.assertEqual([(a['title'], a['open']) for a in got], [('수집 막힘', 'obsidian://brain-server')])
+
+    def test_one_matter_one_card(self):
+        # 줄에서 난 알림은 그 줄의 마감(until)을 싣고, 옮겨진 줄은 옛 줄(was)을 싣는다 — 폰이 지난 카드를 치우고 옛 카드를 갈아 끼운다
+        st = {}
+        pull(st, '- [ ] 2026-11-20 (금) 15:00 제출 ^al-1')
+        got = pull(st, '- [ ] 2026-11-06 (금) 15:00 제출 ^al-1', now=later(hours=1))
+        self.assertEqual(self.events(got)[0]['was'], 'al-1@2026-11-20')
+        self.assertEqual({a['until'] for a in got}, {alarms.ms(dt.datetime(2026, 11, 6, 15, 0, tzinfo=schedule.KST))})
 
     def test_moved_file_does_not_ring_again(self):
         st = {}

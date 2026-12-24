@@ -64,6 +64,8 @@ OPEN_HOME = 'obsidian://brain-server'   # 폰 brain-server 0.7.6~ — file 을 �
 VAULT = os.path.dirname(HERE)
 STATE = os.path.join(HERE, '_index', 'alarms')
 FIRED = os.path.join(STATE, 'fired.jsonl')
+USES = os.path.join(STATE, 'uses.jsonl')     # 홈 위젯을 쓰나 — 놓인 수·보인 시간·누른 칸(폰 WidgetUse 가 울림 보고와 함께 보냄 · 글은 없음)
+BLOCKED_HOURS = 24                          # 수집 막힘은 위젯 머리의 수로 바로 보인다 — 알림은 하루 넘게 그대로일 때만(스스로 풀리는 막힘이 많다)
 SEEN = os.path.join(STATE, 'seen.json')
 SKIPS = os.path.join(STATE, 'skips.json')     # 폰 «넘김» — {"열쇠@날짜": {"글", "at"}} · 서버만 쓴다 · 캘린더는 읽기만
 QUEUE = os.path.join(HERE, '_index', '수집-대기열.md')
@@ -79,8 +81,8 @@ SAVE_LAST = True                        # 명령줄(읽기 행위)에서는 끈�
 INBOX = os.path.join(STATE, 'in')
 INBOX_KIND = re.compile(r'^[a-z][a-z0-9]{1,15}$')
 INBOX_OWN = ('notice', 'moved', 'late', 'blocked', 'config')     # 이 모듈이 내는 kind — 밖에서 못 씀(폰이 상태 알림으로 가르는 것도 여기)
-INBOX_KEYS = ('id', 'at', 'title', 'text', 'made', 'open', 'buttons', 'clear_on_open')
-EXTRA_KEYS = ('buttons', 'clear_on_open')       # 폰 앱 판 35~(11-19): 알림 자체 단추 글 1~3개(누름 = 그 글이 답 · act pick) · 누르면 사라지기(act open) — 옛 앱은 모르는 칸이라 무시
+INBOX_KEYS = ('id', 'at', 'title', 'text', 'made', 'open', 'buttons', 'clear_on_open', 'topic')
+EXTRA_KEYS = ('buttons', 'clear_on_open', 'topic')       # topic = 같은 일 이름(폰 앱 판 54~ · 앞 알림 자리에 새 알림 한 장 · 되풀이되는 경고가 쌓이지 않게) · 폰 앱 판 35~(11-19): 알림 자체 단추 글 1~3개(누름 = 그 글이 답 · act pick) · 누르면 사라지기(act open) — 옛 앱은 모르는 칸이라 무시
 
 
 def declared_notes():
@@ -427,8 +429,8 @@ RINGS = os.path.join(STATE, 'rings.json')     # {"rings": {울림 id: {act, by, 
 RING_DAYS = 8                                 # 사건(7일)보다 하루 더 — 그 뒤 판정은 지움
 RING_WAIT_MAX = 25                            # 기다리는 물음(초) 상한 — 폰은 카드가 떠 있는 동안만 묻는다
 RING_COND = threading.Condition()             # 판정이 새로 생기면 기다리는 물음을 깨운다
-ACT_KO = {'done': '완료', 'skip': '넘김', 'again': '다시', 'pick': '답', 'open': '열어 봄'}
-SNOOZE_KEYS = ('id', 'at', 'title', 'text', 'date', 'key', 'open')
+ACT_KO = {'done': '완료', 'skip': '넘김', 'again': '다시', 'pick': '답', 'open': '열어 봄', 'away': '밀어서 치움'}
+SNOOZE_KEYS = ('id', 'at', 'title', 'text', 'date', 'key', 'open', 'until')
 
 
 def ring_line(rid, key='', date=''):
@@ -479,11 +481,16 @@ def ring_verdict(st, rid, ring_at=None):
 
 def ring_claim(rid, act, by, line=None, ring_at=None, snooze=None, now_ms=None, path=None):
     """단추 하나 → (처음인가, 판정). 처음 = 이 판정을 남김(완료·넘김은 줄 판정도 · 다시는 새 울림도). 다른 기기가 먼저 했으면 (False, 그 판정).
-    같은 기기의 되풀이(답을 못 받고 또 보냄)는 처음으로 친다 — 할 일(줄 닫기·넘김 장부)은 다시 해도 같다."""
+    같은 기기의 되풀이(답을 못 받고 또 보냄)는 처음으로 친다 — 할 일(줄 닫기·넘김 장부)은 다시 해도 같다.
+    away(밀어서 치움 · 판 54~) = 그 울림만 끝 — 뒤에 온 진짜 단추(완료 등)를 막지 않고, 먼저 난 판정을 덮지도 않는다."""
     now_ms = now_ms or ms(dt.datetime.now(schedule.KST))
     with RING_COND:
         st = load_rings(path, now_ms)
         r = ring_verdict(st, rid, ring_at)
+        if r and act == 'away':
+            return True, r
+        if r and r.get('act') == 'away':
+            r = None
         if r and r.get('by') != by:
             return False, r
         if r:
@@ -824,8 +831,8 @@ def lines_of(rows, s, per=None, skips=()):
 
 
 def where(ln):
-    """알림 누름이 갈 곳 — 그 줄의 날짜·열쇠·캘린더 주소(폰 앱이 그대로 연다 · 볼트 이름은 앱이 붙임)."""
-    return {'date': ln['date'], 'key': ln['key'], 'open': OPEN.format(date=ln['date'], key=ln['key'])}
+    """알림 누름이 갈 곳 — 그 줄의 날짜·열쇠·캘린더 주소(폰 앱이 그대로 연다 · 볼트 이름은 앱이 붙임). until = 마감(ms) — 지나면 폰이 카드를 스스로 치운다(판 54~)."""
+    return {'date': ln['date'], 'key': ln['key'], 'open': OPEN.format(date=ln['date'], key=ln['key']), 'until': ms(ln['due'])}
 
 
 def open_note(path):
@@ -879,6 +886,15 @@ def new_notices():
     return out
 
 
+def stuck_long(stamp, now):
+    """대기열 줄이 BLOCKED_HOURS 넘게 열려 있나 — 시각을 못 읽으면 그렇다고 본다(빠뜨리느니 알린다)."""
+    try:
+        t = dt.datetime.strptime(stamp[:16], '%Y-%m-%d %H:%M').replace(tzinfo=now.tzinfo)
+    except ValueError:
+        return True
+    return now - t >= dt.timedelta(hours=BLOCKED_HOURS)
+
+
 def refresh(st, lines, now, s, problems, queue, notices):
     """지난번과 견줘 «바로 알릴 것»을 사건으로 남긴다. 처음 한 번은 전부 본 것으로 친다(몰아 울리지 않게)."""
     first = 'known' not in st
@@ -894,9 +910,9 @@ def refresh(st, lines, now, s, problems, queue, notices):
         if ln['due'] > now:
             cur.setdefault(ln['key'], []).append(ln['date'])
 
-    def add(kind, mark, title, text, due, wanted=True, ln=None, to=None):
+    def add(kind, mark, title, text, due, wanted=True, ln=None, to=None, was=None):
         if not first and mark not in known and wanted:
-            events.append({'id': f'ev-{kind}-{hashlib.sha1(mark.encode("utf-8")).hexdigest()[:12]}', 'at': ms(awake(now, due, s)), 'title': title, 'text': text, 'made': now_ms, **(where(ln) if ln else {'open': to} if to else {})})
+            events.append({'id': f'ev-{kind}-{hashlib.sha1(mark.encode("utf-8")).hexdigest()[:12]}', 'at': ms(awake(now, due, s)), 'title': title, 'text': text, 'made': now_ms, **(where(ln) if ln else {'open': to} if to else {}), **({'was': was} if was else {})})
         known.add(mark)
 
     # 공지 먼저 — 같은 글의 마감 줄이 함께 처음 보이면 공지 한 번만 울린다. 이름으로 표시해 파일을 옮겨도 다시 안 울린다.
@@ -915,7 +931,7 @@ def refresh(st, lines, now, s, problems, queue, notices):
         ringing = not ln['rule'].get('끔')
         gone = [d for d in prev.get(ln['key'], []) if d not in cur[ln['key']]]
         if len(gone) == 1 and len(cur[ln['key']]) == 1:
-            add('moved', mark, ln['text'], f"{gone[0][5:]} → {date_text(ln['due'], ln['timed'])}", ln['due'], ringing and on['옮겨짐'], ln)
+            add('moved', mark, ln['text'], f"{gone[0][5:]} → {date_text(ln['due'], ln['timed'])}", ln['due'], ringing and on['옮겨짐'], ln, was=f"{ln['key']}@{gone[0]}")     # was = 옛 줄 — 폰에 떠 있던 옛 날짜 카드를 이 알림이 대신한다
         elif ring_times(ln['due'], ln['rule'], s)[0][1] <= now:
             # 일정별로 정한 줄은 «늦게 앎»이 아니다 — 사용자가 그 일정을 보고 정했다(손 줄에 열쇠를 처음 붙일 때 새 줄로 보이는 것도 이것으로 조용)
             add('late', mark, ln['text'], date_text(ln['due'], ln['timed']), ln['due'], ringing and on['늦게_앎'] and '울림' not in ln['rule'] and not any(t in ln['text'] for t in fresh_titles), ln)
@@ -923,8 +939,12 @@ def refresh(st, lines, now, s, problems, queue, notices):
             known.add(mark)
     said = set()                        # 출처 여럿이 같은 까닭(구독 아님·사용량 경고 등)을 대기열에 적어도 같은 말은 한 번만 — 폰에 같은 알림이 줄줄이 뜨지 않게
     for stamp, what in queue:
-        add('blocked', f'q|{stamp}|{what}', '수집 막힘', what, far, on['막힘'] and what not in said, to=OPEN_HOME)     # 대기열 파일은 폰에 안 줌(3_시스템) — 홈 «수집»이 막힌 출처를 빨갛게 보인다
+        if first or what in said or stuck_long(stamp, now):
+            add('blocked', f'q|{stamp}|{what}', '수집 막힘', what, far, on['막힘'] and what not in said, to=OPEN_HOME)     # 대기열 파일은 폰에 안 줌(3_시스템) — 홈 «수집»이 막힌 출처를 빨갛게 보인다
         said.add(what)
+    # 닫힌 대기열 줄(로그인이 돌아옴 등)의 «수집 막힘»은 목록에서 뺀다 — 폰 앱 53~ 은 목록에서 빠진 막힘 알림을 스스로 지운다(사람이 누를 까닭이 없다 · incident 2026-12-07)
+    still = {f'ev-blocked-{hashlib.sha1(f"q|{stamp}|{what}".encode("utf-8")).hexdigest()[:12]}' for stamp, what in queue}
+    events[:] = [e for e in events if not e['id'].startswith('ev-blocked-') or e['id'] in still]
     # 설정이 틀리면 첫 실행이어도 알린다(틀린 채 설치되는 경우)
     if problems and not any(e['id'] == cfg_id for e in events) and f'c|{cfg_id}' not in known:
         extra = f' 외 {len(problems) - 1}칸' if len(problems) > 1 else ''
@@ -939,13 +959,15 @@ def refresh(st, lines, now, s, problems, queue, notices):
 
 def extras_ok(e):
     """EXTRA_KEYS 의 꼴 — buttons = 1~3개 · 하나 = 글(40자까지) 또는 {"label": 글, "input": true}(누르면 알림 안 입력창 · 쓴 글이 답) ·
-    clear_on_open = 참/거짓. 없으면 통과."""
+    clear_on_open = 참/거짓 · topic = 글(60자까지). 없으면 통과."""
     def one(x):
         if isinstance(x, dict):
             return set(x) <= {'label', 'input'} and one(x.get('label')) and isinstance(x.get('input', False), bool)
         return isinstance(x, str) and bool(x.strip()) and len(x) <= 40
     b = e.get('buttons')
     if b is not None and not (isinstance(b, list) and 1 <= len(b) <= 3 and all(one(x) for x in b)):
+        return False
+    if 'topic' in e and not (isinstance(e['topic'], str) and 0 < len(e['topic']) <= 60):
         return False
     return 'clear_on_open' not in e or isinstance(e['clear_on_open'], bool)
 
@@ -1031,7 +1053,7 @@ def build(cfg=None, now=None, days=92, rows=None, st=None, queue=None, settings=
     items = []
     if st is not None:
         refresh(st, lines, now, s, problems, blocked_lines() if queue is None else queue, (new_notices() if notices is None else notices))
-        items += [{k: e[k] for k in ('id', 'at', 'title', 'text', 'date', 'key', 'open') if k in e} for e in st['events']]
+        items += [{k: e[k] for k in ('id', 'at', 'title', 'text', 'date', 'key', 'open', 'until', 'was') if k in e} for e in st['events']]
         mine = {a['id'] for a in items}
         for e in (inbox_events(ms(now)) if settings is None else []) if inbox is None else inbox:
             if e['id'] not in mine:
@@ -1090,16 +1112,42 @@ def fired(b, by=None):
     """폰이 보고한 «몇 초 늦게 울렸나»를 장부에. by = 보낸 기기(서버가 요청 머리에서 · 옛 앱은 없음) — 줄마다 «by» 칸(두 기기 줄이 섞여도 가른다)."""
     rows = b.get('items') or []
     os.makedirs(STATE, exist_ok=True)
-    with LOCK, open(FIRED, 'a', encoding='utf-8', newline='\n') as f:
+    with LOCK:
         for r in rows:
             if by and isinstance(r, dict) and 'by' not in r:
                 r = {**r, 'by': by}
-            f.write(json.dumps(r, ensure_ascii=False, separators=(',', ':')) + '\n')
+            with open(USES if isinstance(r, dict) and r.get('use') else FIRED, 'a', encoding='utf-8', newline='\n') as f:
+                f.write(json.dumps(r, ensure_ascii=False, separators=(',', ':')) + '\n')
     return {'ok': True, 'n': len(rows)}
+
+
+def uses_report(days=14):
+    """홈 위젯을 쓰나 — 지난 days 일: 놓였나 · 누른 칸 · 폰이 센 보인 때(앱 판 54~). 알림을 위젯으로 옮길지 판정하는 자료."""
+    if not os.path.exists(USES):
+        return print('위젯 쓴 기록 없음(앱 판 54 부터 보냄)')
+    with open(USES, encoding='utf-8') as f:
+        rows = [json.loads(ln) for ln in f if ln.strip()]
+    since = (time.time() - days * 86400) * 1000
+    rows = [r for r in rows if r.get('at', 0) >= since]
+    for by in sorted({r.get('by') or '?' for r in rows}):
+        mine = [r for r in rows if (r.get('by') or '?') == by]
+        last = {r['widget']: r for r in mine if r['use'] == 'placed'}
+        taps = [r for r in mine if r['use'] == 'tap']
+        what = {}
+        for r in taps:
+            what[r.get('what')] = what.get(r.get('what'), 0) + 1
+        print(f"위젯 {by} · 지난 {days}일 · 놓임 " + (' · '.join(f"{w} {r.get('n', 0)}개{' ' + str(r['h']) + 'dp' if r.get('h') else ''}" for w, r in last.items()) or '모름')
+              + f" · 누름 {len(taps)}번({len({int(r['at'] // 86400000) for r in taps})}일) {what or ''}")
+        seen = {(r['widget'], r['day']): r for r in mine if r['use'] == 'seen'}
+        for w in sorted({k[0] for k in seen}):
+            got = [r for k, r in seen.items() if k[0] == w]
+            bad = {r['err'] for r in got if r.get('err')}
+            print(f"  {w} 보임 {sum(r.get('n', 0) for r in got)}번 · {sum(r.get('ms', 0) for r in got) / 60000:.0f}분 · 본 날 {sum(bool(r.get('n')) for r in got)}/{len(got)}" + (f' · 폰이 못 셈 {bad}' if bad else ''))
 
 
 def report():
     """늦음·놓침. 놓침 = 재기 날짜 사이에 빠진 날(그날 폰이 안 깼거나 아직 보고 전)."""
+    uses_report()
     rows = []
     if os.path.exists(FIRED):
         with open(FIRED, encoding='utf-8') as f:

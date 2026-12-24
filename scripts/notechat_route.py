@@ -272,6 +272,9 @@ def past(vault, q):
                     continue
                 if r.get("isSidechain") or r.get("isMeta"):
                     continue
+                q = r.get("attachment") or {}
+                if q.get("type") == "queued_command" and q.get("commandMode", "prompt") == "prompt" and (q.get("origin") or {}).get("kind", "human") == "human":
+                    r = {**r, "type": "user", "message": {"content": q.get("prompt")}}     # 답하는 중에 보낸 글은 user 줄이 아니라 이 꼴로 남는다(past.ts 와 같은 규칙)
                 m = r.get("message") or {}
                 if r.get("type") == "user":
                     u = _typed(m.get("content"))

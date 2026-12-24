@@ -2,6 +2,7 @@
     py -3 -u .claude/skills/mobility/scripts/server_check.py [--search]
 """
 # mf:allow-path-file — 시험 픽스처: 임시 볼트 안의 1_수집·3_시스템 자리를 만들고 잰다(본 볼트 안 건드림)
+import base64
 import datetime
 import http.client
 import hashlib
@@ -30,7 +31,8 @@ def src(f):
 
 
 HAS_TW = os.path.isfile(os.path.join(MOD, 'tabwork.py'))     # 작업 모드 대본이 안 실린 판에서는 그 칸을 «묻기»로만 잰다
-MOD_FILES = ('server.py', 'alarms.py', 'core_api.py', 'pair.py', 'ready.py', 'qr.py', 'conf.py', 'notechat_route.py') + (('tabwork.py',) if HAS_TW else ()) + ('vaultwatch.py', 'pdfprint.py', 'metafile.py')     # 11-17 짝짓기·준비 목록·감싸개
+# 시험 대본만 빼고 모두 — 이름을 골라 적었더니 서버가 부르는 새 대본(inklive·inkcoach · 12-24)이 빠져 시험 볼트의 서버가 안 떴다
+MOD_FILES = ('server.py', 'alarms.py') + tuple(sorted(f for f in os.listdir(MOD) if f.endswith('.py') and not f.endswith('_check.py') and f not in ('server.py', 'alarms.py')))
 fails = []
 
 
@@ -423,6 +425,9 @@ def main():
         ok('틀린 설정 = 기본값으로 울리고 알림', d['problems'] and any('@d3-2000' in a['id'] for a in d['items']) and any(a['title'] == '알림 설정 틀림' for a in d['items']), str(d['problems'])[:120])
         c, _, b = call(port, tok, 'POST', '/v1/alarms/fired', {'items': [{'id': 'probe-1', 'late_ms': 900}]})
         ok('폰 보고는 장부에', c == 200 and os.path.exists(os.path.join(s, '_index', 'alarms', 'fired.jsonl')))
+        call(port, tok, 'POST', '/v1/alarms/fired', {'items': [{'use': 'tap', 'what': 'row', 'at': 1}]})
+        ok('위젯 쓴 기록은 따로(uses) · 울림 장부에 안 섞임', '"use"' in open(os.path.join(s, '_index', 'alarms', 'uses.jsonl'), encoding='utf-8').read()
+           and '"use"' not in open(os.path.join(s, '_index', 'alarms', 'fired.jsonl'), encoding='utf-8').read())
         # ── 11-13: 폰 알림 앱 마지막 당김(볼트 상태 줄) · «끝냄» ──
         ok('당김 전에도 ping app 이 있었음(종은 늘 보임) · at 없음', isinstance(app0, dict) and app0.get('at') is None and app0.get('on') in (True, False) and app0.get('late') is False, str(app0))
         d = json.loads(call(port, tok, 'GET', '/v1/alarms', headers={'X-Brain-App': '4'})[2])
@@ -529,6 +534,8 @@ def main():
         c, _, b = call(port, tok, 'POST', '/v1/alarms/act', {'items': [{'id': 'ev-notice-dv1', 'act': 'skip', 'ring_at': 5}, {'id': 'ev-notice-dv1', 'act': 'again'}, {'act': 'again'}]}, headers=P)
         ok('사건 울림 넘김 = noted(줄 없음) · 같은 기기 되풀이 그대로 · id 없으면 bad', [x['got'] for x in json.loads(b)['items']] == ['noted', 'noted', 'bad']
            and json.loads(call(port, tok, 'POST', '/v1/alarms/act', {'items': [{'id': 'ev-notice-dv1', 'act': 'again'}]}, headers=T)[2])['items'][0]['got'] == 'already', b.decode()[:160])
+        away = lambda who, act: json.loads(call(port, tok, 'POST', '/v1/alarms/act', {'items': [{'id': 'ev-notice-dv2', 'act': act, 'at': 6}]}, headers=who)[2])['items'][0]['got']
+        ok('밀어서 치움 = 적기만 · 뒤에 누른 다른 기기 단추를 안 막음 · 줄 그대로', [away(P, 'away'), away(T, 'skip')] == ['noted', 'noted'], '')
         acts_rows = [json.loads(x) for x in open(done_log, encoding='utf-8') if x.strip()]
         ok('단추 장부에 기기 · already 는 먼저 한 기기', any(r.get('device') == '시험탭' and r['got'] == 'already' and r.get('first') == '시험폰' for r in acts_rows), str(acts_rows[-1]))
         # ── 11-18 즉시 알림(시험판 · /v1/push 붙잡기 · PC 가 붙잡을 때 정함 · alert 내용째 · list 신호 · probe·ack) ──
@@ -697,7 +704,8 @@ def main():
         ok('로그에 찾는 말·경로 쿼리 없음', '보통' not in log and 'path=' not in log)
 
         # ── 11-14 모바일볼트 ①: 홈 수집 칸 · 받은함 제안대로 · 작업 끝냄 · 되돌리기(폰이 받은 묶음만) ──
-        for f in ('topic.py', 'work.py', 'brain.py', 'inbox.py', 'actions.json'):
+        # 여기부터는 본체 대본을 모두 — 이름을 골라 적었더니 inbox 가 부르는 새 대본(sort_place · 12-06)이 빠져 세 줄이 깨져 있었다. 진짜 claude 를 부르는 것·찾기만 뺌
+        for f in sorted(x for x in os.listdir(SYS) if x.endswith('.py') and x not in ('claude_bin.py', 'search.py') and not os.path.exists(os.path.join(s, x))) + ['actions.json']:
             shutil.copy2(src(f), s)
         os.makedirs(os.path.join(s, 'ledger'), exist_ok=True)
         with open(os.path.join(s, 'ledger', 'actions.jsonl'), 'a', encoding='utf-8') as f:
@@ -954,6 +962,31 @@ def main():
         g = call(port, tok, 'GET', '/v1/file?path=' + urllib.parse.quote(inkp))
         ok('받기 = GET /v1/file 그대로 · ETag 같음', g[0] == 200 and g[1].get('ETag') == j.get('etag'), str(g[1].get('ETag')))
         ok('.note 아니면 400', inkc([head], '2_지식/필기/x.md')[0] == 400)
+        # ── 12-05 필기 새 기저 S1: 이름 집합 기억(크기·시각 열쇠) · 답의 base·size·tail = 폰이 «PC 판에서 여기까지 맞춤»을 이어 감 ──
+        inka = A('2_지식', '필기', '교재.note')
+        raw = lambda: open(inka, 'rb').read()
+        s3 = json.dumps({'s': 'd3-c', 'p': 'p1', 't': 'pen', 'c': 0, 'w': 1, 'z': 'AAAA'})
+        r0 = raw()
+        b0 = len(r0)
+        c, _, b = inkc([s3])
+        j = json.loads(b) if c == 200 else {}
+        r1 = raw()
+        ok('S1 답 = base(덧붙이기 앞 크기) · btail(그 앞 마지막 줄) · size · tail(마지막 줄 = 받은 줄)',
+           c == 200 and j.get('base') == b0 and base64.b64decode(j.get('btail', '')) == r0.splitlines(True)[-1] and j.get('size') == len(r1) and base64.b64decode(j.get('tail', '')) == (s3 + '\n').encode(), str(j)[:160])
+        c, _, b = inkc([s3])
+        j = json.loads(b) if c == 200 else {}
+        ok('S1 이미 있는 줄 = took 0 · base = size', c == 200 and j.get('took') == 0 and j.get('base') == j.get('size') == len(r1), str(j)[:160])
+        s4 = json.dumps({'s': 'd4-pc', 'p': 'p1', 't': 'pen', 'c': 0, 'w': 1, 'z': 'AAAA'})
+        with open(inka, 'ab') as fh:                       # PC 옵시디언이 덧붙임(서버 밖) — 기억한 크기·시각과 달라져 다시 읽어야 함
+            fh.write((s4 + '\n').encode('utf-8'))
+        c, _, b = inkc([s4, s3])
+        j = json.loads(b) if c == 200 else {}
+        ok('S1 PC 가 덧붙인 줄 = 다시 읽어 앎(한 벌) · base = 그 뒤 크기', c == 200 and j.get('took') == 0 and j.get('base') == len(raw()) and raw().decode().count('d4-pc') == 1, str(j)[:160])
+        with open(inka, 'wb') as fh:                       # PC 에서 줄이기(통째로 다시 씀) — 이름이 빠진 줄은 다시 받아야 함
+            fh.write(('\n'.join([head, pg, s1]) + '\n').encode('utf-8'))
+        c, _, b = inkc([s2, s3])
+        j = json.loads(b) if c == 200 else {}
+        ok('S1 PC 가 통째로 다시 씀 = 기억 버림 · 빠진 줄을 받음', c == 200 and j.get('took') == 2 and j.get('lines') == 5, str(j)[:160])
         # 바탕 PDF 찾기(해시 → 지금 경로)
         os.makedirs(A('1_수집', '배움', '책'), exist_ok=True)
         os.makedirs(A('1_수집', '_색인', '배움', '책'), exist_ok=True)
@@ -1855,7 +1888,8 @@ while time.time() < end:
         pr.wait(5)
         shutil.rmtree(tmp, ignore_errors=True)
     print('== 실패 ' + str(len(fails)) + ('건: ' + ' · '.join(fails) if fails else '건'), flush=True)
+    return 1 if fails else 0     # 업데이트 뒤 점검(contracts.py)은 종료 값만 본다 — 전에는 실패해도 0 이라 못 잡았다(12-25)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

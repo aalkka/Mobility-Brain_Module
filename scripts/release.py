@@ -99,6 +99,18 @@ def from_zip(data):
     return man, files
 
 
+def opener():
+    """본체의 받기 도우미(netfetch.urlopen) — 새로 깐 윈도는 출시 첨부가 넘겨 주는 호스트의 루트 인증서가 없어 그냥은 막힌다(12-25). 없는 본체면 urllib 그대로."""
+    core = os.path.normpath(os.path.join(MODULE, "..", "..", "..", "3_시스템"))
+    if os.path.isfile(os.path.join(core, "netfetch.py")) and core not in sys.path:
+        sys.path.append(core)
+    try:
+        from netfetch import urlopen
+        return urlopen
+    except ImportError:
+        return urllib.request.urlopen
+
+
 def fetch(src):
     """(묶음 설명, {자리: 바이트}, 어디서) — 못 받으면 예외"""
     if src:
@@ -110,7 +122,7 @@ def fetch(src):
     if os.path.isfile(os.path.join(local, "release.json")):
         return (*from_dir(local), "모듈 release/")
     req = urllib.request.Request(URL, headers={"User-Agent": "brain-mobility-release"})
-    with urllib.request.urlopen(req, timeout=120) as r:
+    with opener()(req, timeout=120) as r:
         return (*from_zip(r.read()), URL)
 
 

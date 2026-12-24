@@ -23,7 +23,7 @@ mobility 모듈 몫(사용자 11-18 «알림도구를 mobility 주관으로, 나
   py -3 .claude/skills/mobility/scripts/alert.py list [--json]                  # 알림 동작이 있는 체계 · 앞으로 울릴 것(폰 사건) · 최근 낸 것 · 아직 안 읽은 알림 줄
   py -3 .claude/skills/mobility/scripts/alert.py now <제목> [--text <글>] [--urgent] [--system <체계>] [--target <대상>] [--place <자리>] [--open <볼트 경로|obsidian://>] [--buttons "네,아니오"] [--clear-on-open] [--dry]   # 대화 Claude 가 지금 하나
       --buttons = 카드 단추 글 1~3개(쉼표로 · 폰 앱 판 35~ · 누름 = 그 글이 답 · 옛 판은 넘김·다시) · 앞에 ✎ = 입력 단추(누르면 알림 안 긴 입력창 · 쓴 글이 답 ·
-                  예 "네,아니오,✎답 쓰기") · --clear-on-open = 본문 누름 = 열고 카드에서 지움
+                  예 "네,아니오,✎답 쓰기") · --clear-on-open = 본문 누름 = 열고 카드에서 지움 · --topic = 같은 일 이름(앞 알림 자리에 이것 한 장 · 앱 판 54~)
   py -3 .claude/skills/mobility/scripts/alert.py answer <id> [--json]           # 그 알림의 답(단추 글 · 열어 봄) · 시각 · 기기 — 없으면 «아직»
   py -3 .claude/skills/mobility/scripts/alert.py wait <id> [--minutes 120]      # 질문 알림 대기(고를 때만) — 답이 오면 한 줄 내고 끝 · now --wait [분] = 보내고 바로 기다림 · 대화 Claude 는 run_in_background 로(끝나는 순간 대화가 깨어나 답을 옮김)
 """
@@ -413,9 +413,10 @@ def buttons_of(raw):
     return [{'label': x.lstrip('✎').strip(), 'input': True} if x.startswith('✎') else x for x in bs]
 
 
-def now_one(title, text='', urgent=False, system=None, target=None, place=None, dry=False, now=None, open_=None, buttons=None, clear_on_open=False):
+def now_one(title, text='', urgent=False, system=None, target=None, place=None, dry=False, now=None, open_=None, buttons=None, clear_on_open=False, topic=None):
     """대화 Claude 가 지금 하나(행위 alert.now) — 급함이면 잘 시간에도 지금 · 아니면 잘 시간이면 아침. 중복 막기 없음(부른 그대로).
-    open_ = 누르면 열 것(open_link) · 없으면 체계 모아보기 또는 홈."""
+    open_ = 누르면 열 것(open_link) · 없으면 체계 모아보기 또는 홈.
+    topic = 같은 일 이름 — 폰에 떠 있는 같은 topic 알림 자리에 이것 한 장(되풀이되는 경고가 쌓이지 않게)."""
     if not str(title or '').strip():
         raise ValueError('제목 없음')
     link = open_link(open_)
@@ -432,6 +433,8 @@ def now_one(title, text='', urgent=False, system=None, target=None, place=None, 
         phone['buttons'] = bs
     if clear_on_open:
         phone['clear_on_open'] = True
+    if topic:
+        phone['topic'] = str(topic)[:60]
     row = {'id': eid, '시각': now.isoformat(timespec='seconds'), '체계': system or '', '대상': target or '', '갈래': '', '급함': bool(urgent), '때': word,
            '울릴 때': at.isoformat(timespec='seconds'), '제목': title, '글': text or '', '자리': place or (s.get('자리') if s else None) or '홈',
            '묶음': [1, 1], '누가': '대화', '_폰': phone}
@@ -529,6 +532,7 @@ def main():
     ap.add_argument('--open', help='now: 누르면 열 것 — obsidian:// 주소 또는 볼트 안 파일 경로(1_수집/…/x.pdf)')
     ap.add_argument('--buttons', help='now: 카드 단추 글 1~3개(쉼표로 · 예 "네,아니오") · 누름 = 그 글이 답(alert.py answer <id>)')
     ap.add_argument('--clear-on-open', action='store_true', help='now: 본문 누름 = 열고 카드에서 지움(PC 에 «열어 봄»)')
+    ap.add_argument('--topic', help='now: 같은 일 이름 — 폰에서 앞 알림을 새것 한 장으로 바꿈(되풀이되는 경고)')
     ap.add_argument('--wait', nargs='?', const=120, type=float, metavar='분',
                     help='now: 보낸 뒤 답이 올 때까지 기다렸다가 답 한 줄을 냄(기본 120분 · 고를 때만 · Claude 는 run_in_background 로)')
     ap.add_argument('--minutes', type=float, default=120, help='wait: 기다릴 분(기본 120)')
@@ -551,7 +555,7 @@ def main():
     if a.cmd == 'now':
         try:
             sent = now_one(a.title, a.text, a.urgent, a.system, a.target, a.place, a.dry, open_=a.open, buttons=a.buttons,
-                           clear_on_open=a.clear_on_open)
+                           clear_on_open=a.clear_on_open, topic=a.topic)
         except (ValueError, RuntimeError) as e:
             sys.exit(f'now: {e}')
         print(json.dumps(sent, ensure_ascii=False), flush=True)
